@@ -30,7 +30,8 @@ final class MsGraphHtmlIntent
 
     private static function canonical(#[\SensitiveParameter] string $html, bool $provider, bool $implicitTables): ?string
     {
-        if (! mb_check_encoding($html, 'UTF-8') || preg_match('/<!\s*(?:DOCTYPE|ENTITY)|<\?/i', $html) === 1) {
+        if (! mb_check_encoding($html, 'UTF-8') || preg_match('/<!\s*(?:DOCTYPE|ENTITY)|<\?/i', $html) === 1
+            || self::hasAmbiguousAttributes($html)) {
             return null;
         }
         $previous = libxml_use_internal_errors(true);
@@ -84,5 +85,61 @@ final class MsGraphHtmlIntent
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
+    }
+
+    private static function hasAmbiguousAttributes(#[\SensitiveParameter] string $html): bool
+    {
+        $tokenPattern = <<<'REGEX'
+~\G(?:<!--(?!>|->)(?:(?!--).)*-->|</[a-z][a-z0-9:-]*\s*>|<([a-z][a-z0-9:-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>)~is
+REGEX;
+        $attributePattern = <<<'REGEX'
+~\G\s+([^\s/"'<>=\x00]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`\x00]+))?~s
+REGEX;
+        $offset = 0;
+
+        while (($found = preg_match('~<(?:!|/?[a-z])~i', $html, $candidate, PREG_OFFSET_CAPTURE, $offset)) === 1) {
+            if (preg_match($tokenPattern, $html, $token, PREG_OFFSET_CAPTURE, $candidate[0][1]) !== 1) {
+                return true;
+            }
+            $offset = $token[0][1] + strlen($token[0][0]);
+            if (! isset($token[1])) {
+                continue;
+            }
+
+            $attributes = $token[2][0];
+            $cursor = 0;
+            $seen = [];
+            while ($cursor < strlen($attributes)) {
+                $end = preg_match('~\G\s*+(?:/\s*+)?\z~', $attributes, offset: $cursor);
+                if ($end === false) {
+                    return true;
+                }
+                if ($end === 1) {
+                    break;
+                }
+                if (preg_match($attributePattern, $attributes, $attribute, offset: $cursor) !== 1) {
+                    return true;
+                }
+                $name = strtolower($attribute[1]);
+                if (isset($seen[$name])) {
+                    return true;
+                }
+                $seen[$name] = true;
+                $cursor += strlen($attribute[0]);
+            }
+
+            $tag = strtolower($token[1][0]);
+            if ($tag === 'plaintext') {
+                break;
+            }
+            if (in_array($tag, ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'], true)) {
+                if (preg_match('~</'.preg_quote($tag, '~').'(?=[\s/>])~i', $html, $closing, PREG_OFFSET_CAPTURE, $offset) !== 1) {
+                    return true;
+                }
+                $offset = $closing[0][1];
+            }
+        }
+
+        return $found === false;
     }
 }
