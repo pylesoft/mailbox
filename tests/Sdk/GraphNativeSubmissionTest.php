@@ -663,29 +663,42 @@ it('verifies the observed Graph HTML wrapper without accepting changed message c
         'excessive normalization' => str_replace('</body>', str_repeat(' ', 262144).'</body>', $observed),
         default => $observed,
     };
+    $largeAttribute = '<p title='.str_repeat('a', 10000).'>Chosen</p>';
+    $largeComment = '<p>Chosen</p><!--'.str_repeat('a', 30000).'-->';
+    [$html, $observed] = match ($change) {
+        'divider comment' => ['<p>Chosen</p><!-- -------- footer -------- -->', '<html><body><p>Chosen</p><!-- -------- footer -------- --></body></html>'],
+        'large attribute' => [$largeAttribute, '<html><body>'.$largeAttribute.'</body></html>'],
+        'large comment' => [$largeComment, '<html><body>'.$largeComment.'</body></html>'],
+        'HTML5 entity' => ['<p>&NewLine;</p>', '<html><body><p>&amp;NewLine;</p></body></html>'],
+        'self-closing scope' => ['<div style="color:red"/>One<p>Two</p>', '<html><body><div style="color:red"></div>One<p>Two</p></body></html>'],
+        'textarea text' => ['<textarea><IMG ALT=Chosen></textarea>', '<html><body><textarea><img alt="Chosen"></textarea></body></html>'],
+        default => [$html, $observed],
+    };
+    $permitted = in_array($change, ['wrapper', 'divider comment', 'large attribute', 'large comment'], true);
     $message = nativeGraphMessage(['textBody' => null, 'htmlBody' => $html]);
     $draft = array_replace(nativeGraphDraft(), ['body' => ['contentType' => 'html', 'content' => $observed]]);
     $sent = array_replace($draft, ['isDraft' => false, 'sentDateTime' => '2026-11-02T23:57:00Z']);
     $responses = [new Response(200, [], json_encode(nativeGraphSource(), JSON_THROW_ON_ERROR)),
         new Response(201, [], json_encode($draft, JSON_THROW_ON_ERROR)), new Response(200, [], '{"value":[]}'),
         new Response(200, [], json_encode($draft, JSON_THROW_ON_ERROR)), new Response(200, [], json_encode($draft, JSON_THROW_ON_ERROR))];
-    if ($change === 'wrapper') {
+    if ($permitted) {
         $responses[] = new Response(202);
     }
     $responses[] = new Response(200, [], json_encode($sent, JSON_THROW_ON_ERROR));
     $mailbox = nativeGraphMailbox($responses, $history);
     $preparation = $mailbox->prepareSubmission($message);
 
-    if ($change === 'wrapper') {
+    if ($permitted) {
         expect($mailbox->submitPrepared($preparation, $message)->outcome)->toBe(SubmissionOutcome::Accepted);
         expect($mailbox->inspectSubmission($preparation, $message)->outcome)->toBe(SubmissionEvidenceOutcome::SentCopyObserved);
     } else {
         expect(fn () => $mailbox->submitPrepared($preparation, $message))->toThrow(ApiRequestException::class);
         expect($mailbox->inspectSubmission($preparation, $message)->outcome)->toBe(SubmissionEvidenceOutcome::Inconclusive);
     }
-    expect(collect($history)->filter(fn ($entry) => str_ends_with($entry['request']->getUri()->getPath(), '/send')))->toHaveCount($change === 'wrapper' ? 1 : 0);
+    expect(collect($history)->filter(fn ($entry) => str_ends_with($entry['request']->getUri()->getPath(), '/send')))->toHaveCount($permitted ? 1 : 0);
 })->with(['wrapper', 'text', 'link', 'inline identity', 'image label', 'style', 'extra markup', 'unexpected attribute',
-    'table grouping', 'table attributes', 'malformed HTML', 'external declaration', 'excessive normalization']);
+    'table grouping', 'table attributes', 'malformed HTML', 'external declaration', 'excessive normalization',
+    'divider comment', 'large attribute', 'large comment', 'HTML5 entity', 'self-closing scope', 'textarea text']);
 
 it('retains the same native intent when a reconstructed scope uses an equivalent cutoff timezone', function (): void {
     $history = [];

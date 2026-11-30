@@ -4,6 +4,41 @@ declare(strict_types=1);
 
 use Pyle\Mailbox\Support\MsGraphHtmlIntent;
 
+it('does not equate an HTML5 character reference with its literal spelling', function (): void {
+    expect(MsGraphHtmlIntent::matches('<p>&NewLine;</p>', '<html><body><p>&amp;NewLine;</p></body></html>'))->toBeFalse();
+});
+
+it('does not accept changed table row grouping', function (string $observed): void {
+    $chosen = '<table><tr><td>X</td></tr><tr><td>Y</td></tr></table>';
+
+    expect(MsGraphHtmlIntent::matches($chosen, '<html><body>'.$observed.'</body></html>'))->toBeFalse();
+})->with([
+    '<table><tbody><tr><td>X</td></tr></tbody><tr><td>Y</td></tr></table>',
+    '<table><tr><td>X</td></tr><tbody><tr><td>Y</td></tr></tbody></table>',
+    '<table><tbody></tbody><tr><td>X</td></tr><tr><td>Y</td></tr></table>',
+]);
+
+it('does not erase an added empty table group', function (): void {
+    expect(MsGraphHtmlIntent::matches('<table></table>', '<html><body><table><tbody></tbody></table></body></html>'))->toBeFalse();
+});
+
+it('preserves literal less-than text through the Graph wrapper', function (string $html): void {
+    expect(MsGraphHtmlIntent::matches($html, '<html><body>'.$html.'</body></html>'))->toBeTrue();
+})->with(['<p>1 < 2</p>', '<p>1 <3</p>']);
+
+it('preserves meaningful document scaffolding whitespace', function (string $chosen, string $observed): void {
+    expect(MsGraphHtmlIntent::matches($chosen, $observed))->toBeFalse();
+})->with([
+    'between head and body' => ['<html style="white-space:pre"><head></head><body>Chosen</body></html>', "<html style=\"white-space:pre\"><head></head>\n<body>Chosen</body></html>"],
+    'styled head' => ['<html><head style="display:block;white-space:pre"></head><body>Chosen</body></html>', "<html><head style=\"display:block;white-space:pre\">\n</head><body>Chosen</body></html>"],
+    'after html' => ['<p>Chosen</p>', "<html><body><p>Chosen</p></body></html>\n"],
+]);
+
+it('allows ignored leading document whitespace without trimming body text', function (): void {
+    expect(MsGraphHtmlIntent::matches('<p>Chosen</p>', "\n<html><body><p>Chosen</p></body></html>"))->toBeTrue()
+        ->and(MsGraphHtmlIntent::matches('<p>Chosen</p>', "<html><body>\n<p>Chosen</p></body></html>"))->toBeFalse();
+});
+
 it('rejects ambiguous attributes when comparing normalized Graph HTML', function (string $chosen, string $observed): void {
     expect(MsGraphHtmlIntent::matches($chosen, '<html><body>'.$observed.'</body></html>'))->toBeFalse();
 })->with([
@@ -35,19 +70,8 @@ it('preserves supported HTML normalization around literal attribute-like text', 
     'style text' => '<p>Chosen</p><style>p::after { content: "<img alt=first alt=second>"; }</style>',
 ]);
 
-it('preserves native parser error handling for raw-text normalization', function (string $html): void {
-    $previous = libxml_use_internal_errors(true);
-    libxml_clear_errors();
-    try {
-        $document = new DOMDocument;
-        $supported = $document->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NONET | LIBXML_COMPACT)
-            && libxml_get_errors() === [];
-    } finally {
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-    }
-
-    expect(MsGraphHtmlIntent::matches($html, '<html><body>'.$html.'</body></html>'))->toBe($supported);
+it('preserves literal raw text when Graph adds its wrapper', function (string $html): void {
+    expect(MsGraphHtmlIntent::matches($html, '<html><body>'.$html.'</body></html>'))->toBeTrue();
 })->with([
     'textarea text' => '<p>Chosen</p><textarea><img alt=first alt=second></textarea>',
     'raw-text closing-name boundary' => '<p>Chosen</p><script>const html = "</script-extra><img alt=first alt=second>";</script>',
@@ -67,3 +91,50 @@ it('keeps byte-identical HTML on the existing exact comparison path', function (
 
     expect(MsGraphHtmlIntent::matches($html, $html))->toBeTrue();
 });
+
+it('preserves valid large HTML and divider comments through wrapper normalization', function (string $html): void {
+    expect(MsGraphHtmlIntent::matches($html, '<html><body>'.$html.'</body></html>'))->toBeTrue();
+})->with([
+    'unquoted attribute' => fn (): string => '<p title='.str_repeat('a', 250000).'>Chosen</p>',
+    'quoted attribute' => fn (): string => '<p title="'.str_repeat('a', 250000).'">Chosen</p>',
+    'long comment' => fn (): string => '<p>Chosen</p><!--'.str_repeat('a', 250000).'-->',
+    'literal less-than text' => fn (): string => '<p>'.str_repeat('<0', 125000).'</p>',
+    'divider comment' => '<p>Chosen</p><!-- -------- footer -------- -->',
+]);
+
+it('keeps distinct lexical intent distinct through Graph verification', function (string $chosen, string $observed): void {
+    expect(MsGraphHtmlIntent::matches($chosen, '<html><body>'.$observed.'</body></html>'))->toBeFalse();
+})->with([
+    'HTML5 nonbreaking entity' => ['<p>&NoBreak;</p>', '<p>&amp;NoBreak;</p>'],
+    'self-closing nonvoid scope' => ['<div style="color:red"/>One<p>Two</p>', '<div style="color:red"></div>One<p>Two</p>'],
+    'literal textarea markup' => ['<textarea><IMG ALT=Chosen></textarea>', '<textarea><img alt="Chosen"></textarea>'],
+    'leading textarea newline' => ["<textarea>\nChosen</textarea>", '<textarea>Chosen</textarea>'],
+    'numeric attribute values' => ['<p data-id="01">Chosen</p>', '<p data-id="1">Chosen</p>'],
+    'boolean and empty attributes' => ['<input disabled>', '<input disabled="">'],
+    'unquoted trailing slash' => ['<img src=x/>', '<img src="x"/>'],
+    'entity spelling in attributes' => ['<a title="&NewLine;">Chosen</a>', '<a title="&amp;NewLine;">Chosen</a>'],
+    'raw-text case' => ['<style>p{content:"<IMG>"}</style>', '<style>p{content:"<img>"}</style>'],
+]);
+
+it('supports the explicit Graph transformations without changing other tokens', function (string $chosen, string $observed): void {
+    expect(MsGraphHtmlIntent::matches($chosen, $observed))->toBeTrue();
+})->with([
+    'attribute order and quoting' => ['<p title=Chosen data-id="01">Text</p>', '<html><body><P DATA-ID=\'01\' TITLE="Chosen">Text</P></body></html>'],
+    'independent nested tables' => ['<table><tr><td><table><tr><td>Chosen</td></tr></table></td></tr></table>', '<html><body><table><tbody><tr><td><table><tbody><tr><td>Chosen</td></tr></tbody></table></td></tr></tbody></table></body></html>'],
+    'complete document' => ['<html lang="en"><head><style>p{color:red}</style></head><body class="mail"><p>Chosen</p><img src="cid:chosen"></body></html>', '<html lang=en><head><style>p{color:red}</style></head><body class=mail><p>Chosen</p><img data-outlook-trace="F:0|T:1" src="cid:chosen"></body></html>'],
+    'explicit table grouping' => ['<table><tbody><tr><td>Chosen</td></tr></tbody></table>', '<html><body><table><tbody><tr><td>Chosen</td></tr></tbody></table></body></html>'],
+]);
+
+it('fails closed for unsupported normalization contexts', function (string $html): void {
+    expect(MsGraphHtmlIntent::matches($html, '<html><body>'.$html.'</body></html>'))->toBeFalse();
+})->with([
+    'duplicate body' => '<body><p>Chosen</p></body>',
+    'foreign content' => '<svg><text>Chosen</text></svg>',
+    'script escaped state' => '<script><!-- <script>chosen</script> --></script>',
+    'table text' => '<table>Chosen<tr><td>Text</td></tr></table>',
+    'table cell without row' => '<table><td>Chosen</td></table>',
+    'unclosed element' => '<p>Chosen',
+    'vertical tab attribute separator' => "<p title=Chosen\vdata-id=1>Text</p>",
+    'incomplete attribute' => '<p title=',
+    'trailing attribute whitespace' => '<p title ',
+]);
