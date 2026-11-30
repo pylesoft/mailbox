@@ -20,16 +20,29 @@ final class MsGraphHtmlIntent
         if ($expected === $observed) {
             return true;
         }
-        if (max(strlen($expected), strlen($observed)) > 262_144 || stripos($expected, 'data-outlook-trace') !== false) {
+        if (max(strlen($expected), strlen($observed)) > 262_144) {
             return false;
         }
-        $implicitTables = stripos($expected, '<tbody') === false;
-        $chosen = self::canonical($expected, false, $implicitTables);
+        $chosen = self::canonical($expected, false, false);
+        if ($chosen === null) {
+            return false;
+        }
+        $actual = self::canonical($observed, true, ! $chosen['hasTbody'], $chosen['imageTraceAttributes']);
+        if ($actual === null) {
+            return false;
+        }
+        if (! $chosen['explicitHead'] && $actual['whitespaceHead']) {
+            $actual['content']['head'] = '';
+        }
 
-        return $chosen !== null && $chosen === self::canonical($observed, true, $implicitTables);
+        return $chosen['content'] === $actual['content'];
     }
 
-    private static function canonical(#[\SensitiveParameter] string $html, bool $provider, bool $implicitTables): ?string
+    /**
+     * @param  list<bool>  $chosenImageTraceAttributes
+     * @return array{content: array<string, array<string, string|null>|string>, explicitHead: bool, whitespaceHead: bool, hasTbody: bool, imageTraceAttributes: list<bool>}|null
+     */
+    private static function canonical(#[\SensitiveParameter] string $html, bool $provider, bool $implicitTables, array $chosenImageTraceAttributes = []): ?array
     {
         if (! mb_check_encoding($html, 'UTF-8') || str_contains($html, "\0")) {
             return null;
@@ -38,6 +51,7 @@ final class MsGraphHtmlIntent
         if ($tokens === null) {
             return null;
         }
+        $explicitHead = false;
         $htmlAttributes = $bodyAttributes = $headAttributes = [];
         $beforeBody = '';
         $head = [];
@@ -51,6 +65,7 @@ final class MsGraphHtmlIntent
             $htmlAttributes = $tokens[$cursor++]['attributes'];
             self::skipWhitespace($tokens, $cursor);
             if (($tokens[$cursor]['tag'] ?? null) === 'head') {
+                $explicitHead = true;
                 $headAttributes = $tokens[$cursor++]['attributes'];
                 while ($cursor < $last && $tokens[$cursor]['tag'] !== '/head') {
                     $token = $tokens[$cursor++];
@@ -73,15 +88,29 @@ final class MsGraphHtmlIntent
             $tokens = array_slice($tokens, $cursor + 1, $last - $cursor - 2);
         }
         $headContent = self::canonicalTokens($head, false, false, true);
-        $bodyContent = self::canonicalTokens($tokens, $provider, $implicitTables, false);
+        $bodyContent = self::canonicalTokens($tokens, $provider, $implicitTables, false, $chosenImageTraceAttributes);
         if ($headContent === null || $bodyContent === null) {
             return null;
         }
-        if ($headAttributes === [] && array_filter($head, fn (array $token): bool => ! self::isWhitespace($token)) === []) {
-            $headContent = '';
+        $hasTbody = false;
+        $imageTraceAttributes = [];
+        foreach ($tokens as $token) {
+            if ($token['tag'] === 'tbody') {
+                $hasTbody = true;
+            }
+            if ($token['tag'] === 'img') {
+                $imageTraceAttributes[] = array_key_exists('data-outlook-trace', $token['attributes']);
+            }
         }
 
-        return serialize([$htmlAttributes, $headAttributes, $headContent, $beforeBody, $bodyAttributes, $bodyContent]);
+        return [
+            'content' => ['htmlAttributes' => $htmlAttributes, 'headAttributes' => $headAttributes, 'head' => $headContent,
+                'beforeBody' => $beforeBody, 'bodyAttributes' => $bodyAttributes, 'body' => $bodyContent],
+            'explicitHead' => $explicitHead,
+            'whitespaceHead' => $headAttributes === [] && array_filter($head, fn (array $token): bool => ! self::isWhitespace($token)) === [],
+            'hasTbody' => $hasTbody,
+            'imageTraceAttributes' => $imageTraceAttributes,
+        ];
     }
 
     /** @return list<HtmlToken>|null */
@@ -221,11 +250,16 @@ final class MsGraphHtmlIntent
         return null;
     }
 
-    /** @param list<HtmlToken> $tokens */
-    private static function canonicalTokens(#[\SensitiveParameter] array $tokens, bool $provider, bool $implicitTables, bool $head): ?string
+    /**
+     * @param  list<HtmlToken>  $tokens
+     * @param  list<bool>  $chosenImageTraceAttributes
+     */
+    private static function canonicalTokens(#[\SensitiveParameter] array $tokens, bool $provider, bool $implicitTables, bool $head, array $chosenImageTraceAttributes = []): ?string
     {
         $output = '';
+        $pendingText = null;
         $stack = [];
+        $imageIndex = 0;
         foreach ($tokens as $token) {
             $tag = $token['tag'];
             $parent = $stack === [] ? '' : $stack[array_key_last($stack)]['tag'];
@@ -275,8 +309,12 @@ final class MsGraphHtmlIntent
                     }
                     $omit = $token['attributes'] === [];
                 }
-                if ($provider && $tag === 'img' && ($token['attributes']['data-outlook-trace'] ?? null) === 'F:0|T:1') {
-                    unset($token['attributes']['data-outlook-trace']);
+                if ($tag === 'img') {
+                    if ($provider && ($chosenImageTraceAttributes[$imageIndex] ?? true) === false
+                        && ($token['attributes']['data-outlook-trace'] ?? null) === 'F:0|T:1') {
+                        unset($token['attributes']['data-outlook-trace']);
+                    }
+                    $imageIndex++;
                 }
                 if (! in_array($tag, self::VOID_ELEMENTS, true)) {
                     if (count($stack) >= 256) {
@@ -288,7 +326,19 @@ final class MsGraphHtmlIntent
                     continue;
                 }
             }
+            if ($tag === '#text') {
+                $pendingText = ($pendingText ?? '').$token['text'];
+
+                continue;
+            }
+            if ($pendingText !== null) {
+                $output .= serialize(['tag' => '#text', 'attributes' => [], 'text' => $pendingText]);
+                $pendingText = null;
+            }
             $output .= serialize($token);
+        }
+        if ($pendingText !== null) {
+            $output .= serialize(['tag' => '#text', 'attributes' => [], 'text' => $pendingText]);
         }
 
         return $stack === [] ? $output : null;

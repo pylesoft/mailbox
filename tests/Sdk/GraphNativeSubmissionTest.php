@@ -665,16 +665,22 @@ it('verifies the observed Graph HTML wrapper without accepting changed message c
     };
     $largeAttribute = '<p title='.str_repeat('a', 10000).'>Chosen</p>';
     $largeComment = '<p>Chosen</p><!--'.str_repeat('a', 30000).'-->';
+    $literalMarkers = '<!-- <tbody><img data-outlook-trace="F:0|T:1"> -->';
+    $ownedImages = '<img data-outlook-trace="F:0|T:1" src="cid:owned"><img src="cid:added">';
+    $markedImages = '<img data-outlook-trace="F:0|T:1" src="cid:owned"><img data-outlook-trace="F:0|T:1" src="cid:added">';
     [$html, $observed] = match ($change) {
+        'literal tokens and mixed image ownership' => [$literalMarkers.$html.$ownedImages, str_replace(['<body>', '</body>'], ['<body>'.$literalMarkers, $markedImages.'</body>'], $observed)],
+        'changed caller trace' => [$ownedImages, '<html><body>'.str_replace('data-outlook-trace="F:0|T:1" src="cid:owned"', 'data-outlook-trace="changed" src="cid:owned"', $markedImages).'</body></html>'],
         'divider comment' => ['<p>Chosen</p><!-- -------- footer -------- -->', '<html><body><p>Chosen</p><!-- -------- footer -------- --></body></html>'],
         'large attribute' => [$largeAttribute, '<html><body>'.$largeAttribute.'</body></html>'],
         'large comment' => [$largeComment, '<html><body>'.$largeComment.'</body></html>'],
         'HTML5 entity' => ['<p>&NewLine;</p>', '<html><body><p>&amp;NewLine;</p></body></html>'],
         'self-closing scope' => ['<div style="color:red"/>One<p>Two</p>', '<html><body><div style="color:red"></div>One<p>Two</p></body></html>'],
         'textarea text' => ['<textarea><IMG ALT=Chosen></textarea>', '<html><body><textarea><img alt="Chosen"></textarea></body></html>'],
+        'head whitespace' => ['<html><head></head><body><style>head{display:block;white-space:pre}</style>Chosen</body></html>', "<html><head>\n</head><body><style>head{display:block;white-space:pre}</style>Chosen</body></html>"],
         default => [$html, $observed],
     };
-    $permitted = in_array($change, ['wrapper', 'divider comment', 'large attribute', 'large comment'], true);
+    $permitted = in_array($change, ['wrapper', 'divider comment', 'large attribute', 'large comment', 'literal tokens and mixed image ownership'], true);
     $message = nativeGraphMessage(['textBody' => null, 'htmlBody' => $html]);
     $draft = array_replace(nativeGraphDraft(), ['body' => ['contentType' => 'html', 'content' => $observed]]);
     $sent = array_replace($draft, ['isDraft' => false, 'sentDateTime' => '2026-11-02T23:57:00Z']);
@@ -698,7 +704,8 @@ it('verifies the observed Graph HTML wrapper without accepting changed message c
     expect(collect($history)->filter(fn ($entry) => str_ends_with($entry['request']->getUri()->getPath(), '/send')))->toHaveCount($permitted ? 1 : 0);
 })->with(['wrapper', 'text', 'link', 'inline identity', 'image label', 'style', 'extra markup', 'unexpected attribute',
     'table grouping', 'table attributes', 'malformed HTML', 'external declaration', 'excessive normalization',
-    'divider comment', 'large attribute', 'large comment', 'HTML5 entity', 'self-closing scope', 'textarea text']);
+    'divider comment', 'large attribute', 'large comment', 'HTML5 entity', 'self-closing scope', 'textarea text', 'head whitespace',
+    'literal tokens and mixed image ownership', 'changed caller trace']);
 
 it('retains the same native intent when a reconstructed scope uses an equivalent cutoff timezone', function (): void {
     $history = [];
