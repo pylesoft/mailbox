@@ -27,6 +27,7 @@ final class MailboxMessagePersister
         ?Collection $prefetchedAttachments = null,
         bool $persistAttachments = true,
         ?Closure $guardedWrite = null,
+        bool $loadAttachments = true,
     ): MailboxMessage {
         $write = fn (): MailboxMessage => MailboxMessage::query()->updateOrCreate(
             [
@@ -59,14 +60,14 @@ final class MailboxMessagePersister
         $mailboxMessage = $guardedWrite === null ? $write() : $guardedWrite($write);
 
         if (! $persistAttachments) {
-            return $mailboxMessage->fresh(['attachments']) ?? $mailboxMessage;
+            return $mailboxMessage->fresh($loadAttachments ? ['attachments'] : []) ?? $mailboxMessage;
         }
 
         if (! $message->hasAttachments) {
             $write = fn () => $mailboxMessage->attachments()->delete();
             $guardedWrite === null ? $write() : $guardedWrite($write);
 
-            return $mailboxMessage->fresh(['attachments']) ?? $mailboxMessage;
+            return $mailboxMessage->fresh($loadAttachments ? ['attachments'] : []) ?? $mailboxMessage;
         }
 
         $resource ??= $mailboxResource->message($message->id);
@@ -107,7 +108,7 @@ final class MailboxMessagePersister
             $guardedWrite === null ? $write() : $guardedWrite($write);
         }
 
-        return $mailboxMessage->fresh(['attachments']) ?? $mailboxMessage;
+        return $mailboxMessage->fresh($loadAttachments ? ['attachments'] : []) ?? $mailboxMessage;
     }
 
     private function canonicalMessageKey(MessageDto $message): string

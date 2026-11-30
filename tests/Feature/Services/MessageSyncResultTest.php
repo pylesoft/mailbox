@@ -31,6 +31,8 @@ it('compares poll requests using the SDK defaults without conflating different r
     expect($service->pollRequestKey(['filters' => ['mail_folder_id' => 'wk:inbox', 'limit' => '100', 'page_size' => 25, 'lookback_hours' => 6]], 'ms-graph'))->toBe($key)
         ->and($service->pollRequestKey(['folder_reference' => 'sentitems', 'filters' => ['subject_contains' => ['Invoice'], 'from_email_addresses' => ['sender@example.com']]], 'ms-graph'))->toBe($sent)
         ->and($service->pollRequestKey([...$options, 'include_attachments' => false], 'ms-graph'))->not->toBe($key)
+        ->and($service->pollRequestKey([...$options, 'load_attachments' => false], 'ms-graph'))->toBe($key)
+        ->and($service->pollRequestKey([...$options, 'load_attachments' => true], 'ms-graph'))->toBe($key)
         ->and($service->pollRequestKey([...$options, 'filters' => ['lookback_hours' => 12]], 'ms-graph'))->not->toBe($key)
         ->and($service->pollRequestKey([...$options, 'filters' => ['received_after' => '2026-11-12T00:00:00+00:00']], 'ms-graph'))->not->toBe($key)
         ->and($service->pollRequestKey([], 'ms-graph'))->not->toBe($key);
@@ -59,7 +61,7 @@ it('shares the poll key when sender and subject alternatives are reordered', fun
         ->and($service->pollRequestKey(['filters' => [...$filters, 'subject_contains' => ['Invoice', 'Receipt']]], 'ms-graph'))->not->toBe($key);
 });
 
-it('persists valid query outcomes and retains exact provider correlations without a clean timestamp', function (): void {
+it('persists valid query outcomes and retains exact provider correlations without a clean timestamp', function (bool $loadAttachments): void {
     $mailbox = createTestMailbox('Partial', 'reader@example.com', 'Reader');
     $resource = syncResultResource('ms-graph', [['value' => [
         ['id' => 'a', 'internetMessageId' => '<same@example.com>'],
@@ -68,7 +70,7 @@ it('persists valid query outcomes and retains exact provider correlations withou
     ]]]);
     expectMailboxFacadeForMailbox($mailbox, $resource);
 
-    $result = (new MessageSyncService)->syncMailboxResult($mailbox);
+    $result = (new MessageSyncService)->syncMailboxResult($mailbox, ['load_attachments' => $loadAttachments]);
 
     expect($result->messages)->toHaveCount(1)
         ->and($result->persisted->pluck('providerMessageId')->all())->toBe(['a', 'c'])
@@ -77,7 +79,10 @@ it('persists valid query outcomes and retains exact provider correlations withou
         ->and($result->exhausted)->toBeTrue()
         ->and($mailbox->fresh()->last_synced_at)->toBeNull();
     expect(json_encode($result))->not->toContain('same@example.com', 'bad', 'providerMessageId');
-});
+    foreach ($result->persisted as $entry) {
+        expect($entry['message']->relationLoaded('attachments'))->toBe($loadAttachments);
+    }
+})->with([true, false]);
 
 it('recovers an old explicit message while retaining current folder and explicit filter eligibility', function (string $driver, array $options, bool $included): void {
     $mailbox = createTestMailbox('Recovery', 'reader@example.com', 'Reader', $driver);
@@ -103,6 +108,28 @@ it('recovers an old explicit message while retaining current folder and explicit
     'sender filter' => [['filters' => ['from_email_addresses' => ['different@example.com']]], false],
     'attachment filter' => [['filters' => ['has_attachments' => true]], false],
     'importance filter' => [['filters' => ['importance' => 'high']], false],
+]);
+
+it('recovers attachment bytes without loading the returned relation when requested', function (array $options, bool $loadAttachments): void {
+    $mailbox = createTestMailbox('Recovery loading', 'reader@example.com', 'Reader');
+    $attachment = ['id' => 'file', 'name' => 'invoice.pdf', 'contentType' => 'application/pdf', 'size' => 4];
+    expectMailboxFacadeForMailbox($mailbox, syncResultResource('ms-graph', [
+        ['id' => 'old', 'receivedDateTime' => '2024-01-01T12:00:00Z', 'hasAttachments' => true],
+        ['value' => [$attachment]],
+        $attachment,
+        new Response(200, [], 'data'),
+    ]));
+
+    $stored = (new MessageSyncService)->syncMailboxMessage($mailbox, 'old', $options);
+
+    expect($stored)->not->toBeNull()
+        ->and($stored->relationLoaded('attachments'))->toBe($loadAttachments)
+        ->and($mailbox->fresh()->last_synced_at)->toBeNull();
+    $stored->loadMissing('attachments');
+    expect($stored->attachments->sole()->content_bytes)->toBe(base64_encode('data'));
+})->with([
+    'default loading' => [[], true],
+    'unloaded result' => [['load_attachments' => false], false],
 ]);
 
 it('excludes Gmail Spam and Trash from exact recovery under ordinary list scope', function (string $driver, array $labels, array $options): void {
@@ -159,7 +186,7 @@ it('recovers visible Gmail messages within their current folder scope', function
     'secondary custom label' => [['INBOX', 'Label_custom'], ['folder' => 'custom'], 'Label_custom'],
 ]);
 
-it('fences every local write and performs attachment downloads outside the fence', function (bool $hasAttachments): void {
+it('fences every local write and performs attachment downloads outside the fence', function (bool $hasAttachments, bool $loadAttachments): void {
     $mailbox = createTestMailbox('Guarded', 'reader@example.com', 'Reader');
     $message = testMailboxMessageDto('guarded', null, 'inbox', $hasAttachments);
     $inside = false;
@@ -190,13 +217,14 @@ it('fences every local write and performs attachment downloads outside the fence
     };
 
     try {
-        $messages = (new MessageSyncService)->syncMailboxResult($mailbox, [], $guard)->messages;
+        $messages = (new MessageSyncService)->syncMailboxResult($mailbox, ['load_attachments' => $loadAttachments], $guard)->messages;
     } finally {
         $observing = false;
     }
 
-    expect($messages)->toHaveCount(1)->and($writes)->toBe($hasAttachments ? 4 : 3);
-})->with([true, false]);
+    expect($messages)->toHaveCount(1)->and($writes)->toBe($hasAttachments ? 4 : 3)
+        ->and($messages->sole()->relationLoaded('attachments'))->toBe($loadAttachments);
+})->with([true, false])->with([true, false]);
 
 it('retains strict targeted failures instead of manufacturing a rejection', function (array|Response $response, string $exception): void {
     $mailbox = createTestMailbox('Strict recovery', 'reader@example.com', 'Reader');

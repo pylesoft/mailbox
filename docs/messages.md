@@ -71,6 +71,16 @@ foreach ($result->persisted as $entry) {
 
 Partial results leave `last_synced_at` unchanged. A result without rejections retains the existing timestamp behavior; this timestamp does not attest complete mailbox coverage. `exhausted` follows the native query result. For a custom query without `SupportsMessageQueryResults`, the service uses strict `get()` and reports `exhausted=false` because completion is unknown. Operational and persistence errors still propagate. Result serialization and debug output expose counts and completion only.
 
+Persistence sync methods load the returned models' `attachments` relation by default, including stored attachment bytes. You may set `load_attachments` to `false` in the options for `syncMailbox()`, `syncMailboxResult()` or `syncMailboxMessage()` to leave this relation unloaded:
+
+```php
+$result = $service->syncMailboxResult($mailbox, ['load_attachments' => false]);
+$message = $result->messages->first();
+$message?->loadMissing('attachments');
+```
+
+This option controls result loading only. Attachment persistence still follows `include_attachments`, and matching, provider requests and poll grouping remain unchanged. `MailboxMessagePersister::upsert()` also accepts a trailing optional `bool $loadAttachments = true` argument.
+
 ### Recovering One Retained Candidate
 
 You may retry a retained provider ID through the same sync rules and persistence:
@@ -88,7 +98,7 @@ Gmail recovery also preserves ordinary list visibility: messages labelled `SPAM`
 
 Native exact reads report a missing top-level message with `ResourceNotFoundException` whose `resourceType` is `message` and `resourceId` is the requested provider ID. Folder, attachment and external-body failures remain operational exceptions; applications must not interpret every not-found exception as a missing message.
 
-Applications remain responsible for ownership, current authorization, retained rejections and durable capture. `syncMailboxResult()`, `syncMailboxMessage()` and `MailboxMessagePersister::upsert()` accept a trailing optional `guardedWrite` closure. Strict `syncMailbox()` retains its original two-argument signature. The wrapper receives the actual local database-write closure and must execute and return that closure's result under the application's fresh-authority transaction fence:
+Applications remain responsible for ownership, current authorization, retained rejections and durable capture. `syncMailboxResult()`, `syncMailboxMessage()` and `MailboxMessagePersister::upsert()` accept an optional `guardedWrite` closure. Strict `syncMailbox()` retains its original two-argument signature. The wrapper receives the actual local database-write closure and must execute and return that closure's result under the application's fresh-authority transaction fence:
 
 ```php
 $message = $service->syncMailboxMessage(
@@ -1102,7 +1112,13 @@ Native handles require their retained provider conversation identity when recons
 
 Failed verification throws `ApiRequestException` with the observed `status` and filtered safe `headers`, including an available request ID. It retains no raw response body or secret-bearing cause, and no send has been requested.
 
-Verification ignores JSON object-key order, recipient-list order, email-domain casing, header-name/body-type casing, and CRLF versus LF body line endings. Recipient counts, local address parts, display names, subject, header values and body content remain unchanged. Additional provider-generated headers are allowed; each caller-selected header and correlation must appear exactly once. No HTML rewriting, whitespace trimming or changed recipient/content value is treated as harmless normalization.
+Verification ignores JSON object-key order, recipient-list order, email-domain casing, header-name/body-type casing, and CRLF versus LF body line endings. Recipient counts, local address parts, display names, subject, header values and body content remain unchanged. Additional provider-generated headers are allowed; each caller-selected header and correlation must appear exactly once.
+
+For native Graph HTML, verification compares a bounded token representation without HTML repair or XML canonicalization. It permits the observed outer HTML/charset wrapper, a single nonempty implicit `tbody` without attributes per table when the chosen HTML has no real `tbody` element, and the exact `data-outlook-trace="F:0|T:1"` marker added to an image whose chosen token has no trace attribute. Caller-written trace attributes remain exact for each image, including boolean and explicitly empty attributes. Literal element or attribute names in text, comments, raw-text content and unrelated attribute values do not control these allowances. Tag and attribute-name casing, attribute ordering and attribute quote delimiters may differ. Attribute values, boolean versus explicitly empty attributes, text, comments, raw-text content and entity spellings remain exact. Table grouping, links, inline identities and styles must remain unchanged.
+
+Caller-written head content, including whitespace, remains exact apart from the allowed charset metadata. When the chosen HTML has no explicit head, an attribute-free provider-added head may contain only whitespace and the allowed charset metadata.
+
+Normalized comparison requires valid UTF-8, at most 256 KiB per body after line-ending normalization, and at most 256 nested elements. Duplicate attributes, declarations, incomplete or unbalanced markup, nonvoid self-closing tags, foreign content, templates, scripting-dependent contexts and unsupported script escape states fail verification. Literal text and ordinary divider comments are preserved. ASCII whitespace before a complete HTML document or between its opening `html` tag and its `head` or `body` tag is ignored, matching HTML's before-head insertion mode. Body whitespace, whitespace after the head and trailing document whitespace are preserved or rejected. HTML that is byte-identical after CRLF-to-LF normalization retains the existing exact comparison, including unsupported syntax and larger bodies. This is a conservative comparison for the documented provider transformations, not general HTML equivalence.
 
 An empty HTTP 202 returns `SubmissionOutcome::Accepted` with status, safe headers and the original correlation. `messageId` and `threadId` remain `null`; retain the separate preparation handle for its draft identity. Acceptance does not prove delivery. Timeout, 5xx, redirects and malformed or interrupted acknowledgements remain uncertain, without replay, enclosing-job release or cleanup.
 
