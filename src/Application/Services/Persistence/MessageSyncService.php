@@ -103,7 +103,7 @@ class MessageSyncService
         $mailboxResource = MailboxFacade::forMailbox($mailbox);
         $outcome = $this->fetchMessages($mailboxResource, $plan, $isolateHeaders);
         $messages = $outcome->messages->sortBy(fn (MessageDto $message): int => $message->receivedAt?->getTimestamp() ?? 0)->values();
-        $persisted = $this->persistMessages($mailboxResource, $mailbox->id, $messages, $plan, $guardedWrite);
+        $persisted = $this->persistMessages($mailboxResource, $mailbox->id, $messages, $plan, $guardedWrite, (bool) ($options['load_attachments'] ?? true));
         if ($outcome->rejections->isEmpty()) {
             $write = fn (): bool => $mailbox->update(['last_synced_at' => now()]);
             $guardedWrite === null ? $write() : $guardedWrite($write);
@@ -170,7 +170,7 @@ class MessageSyncService
             persistAttachments: $plan->persistAttachments(),
         );
 
-        return $this->persistMessages($resource, $mailbox->id, collect([$message]), $targetPlan, $guardedWrite)->first()['message'] ?? null;
+        return $this->persistMessages($resource, $mailbox->id, collect([$message]), $targetPlan, $guardedWrite, (bool) ($options['load_attachments'] ?? true))->first()['message'] ?? null;
     }
 
     private function matchesFolder(MailboxResource $resource, MessageSyncPlan $plan, MessageDto $message, string $driver): bool
@@ -381,6 +381,7 @@ class MessageSyncService
         Collection $messages,
         MessageSyncPlan $plan,
         ?Closure $guardedWrite = null,
+        bool $loadAttachments = true,
     ): Collection {
         $persisted = collect();
 
@@ -407,6 +408,7 @@ class MessageSyncService
                 $plan->requiresAttachmentMetadata() ? $attachments : null,
                 $plan->persistAttachments(),
                 $guardedWrite,
+                $loadAttachments,
             )]);
         }
 

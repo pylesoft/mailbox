@@ -71,6 +71,16 @@ foreach ($result->persisted as $entry) {
 
 Partial results leave `last_synced_at` unchanged. A result without rejections retains the existing timestamp behavior; this timestamp does not attest complete mailbox coverage. `exhausted` follows the native query result. For a custom query without `SupportsMessageQueryResults`, the service uses strict `get()` and reports `exhausted=false` because completion is unknown. Operational and persistence errors still propagate. Result serialization and debug output expose counts and completion only.
 
+Persistence sync methods load the returned models' `attachments` relation by default, including stored attachment bytes. You may set `load_attachments` to `false` in the options for `syncMailbox()`, `syncMailboxResult()` or `syncMailboxMessage()` to leave this relation unloaded:
+
+```php
+$result = $service->syncMailboxResult($mailbox, ['load_attachments' => false]);
+$message = $result->messages->first();
+$message?->loadMissing('attachments');
+```
+
+This option controls result loading only. Attachment persistence still follows `include_attachments`, and matching, provider requests and poll grouping remain unchanged. `MailboxMessagePersister::upsert()` also accepts a trailing optional `bool $loadAttachments = true` argument.
+
 ### Recovering One Retained Candidate
 
 You may retry a retained provider ID through the same sync rules and persistence:
@@ -88,7 +98,7 @@ Gmail recovery also preserves ordinary list visibility: messages labelled `SPAM`
 
 Native exact reads report a missing top-level message with `ResourceNotFoundException` whose `resourceType` is `message` and `resourceId` is the requested provider ID. Folder, attachment and external-body failures remain operational exceptions; applications must not interpret every not-found exception as a missing message.
 
-Applications remain responsible for ownership, current authorization, retained rejections and durable capture. `syncMailboxResult()`, `syncMailboxMessage()` and `MailboxMessagePersister::upsert()` accept a trailing optional `guardedWrite` closure. Strict `syncMailbox()` retains its original two-argument signature. The wrapper receives the actual local database-write closure and must execute and return that closure's result under the application's fresh-authority transaction fence:
+Applications remain responsible for ownership, current authorization, retained rejections and durable capture. `syncMailboxResult()`, `syncMailboxMessage()` and `MailboxMessagePersister::upsert()` accept an optional `guardedWrite` closure. Strict `syncMailbox()` retains its original two-argument signature. The wrapper receives the actual local database-write closure and must execute and return that closure's result under the application's fresh-authority transaction fence:
 
 ```php
 $message = $service->syncMailboxMessage(

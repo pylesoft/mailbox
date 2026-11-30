@@ -57,13 +57,35 @@ it('persists message fields and attachment streams', function (): void {
             'address' => 'receiver@example.com',
         ],
     ]);
+    expect($stored->relationLoaded('attachments'))->toBeTrue();
+    expect($stored->toArray()['attachments'][0]['content_bytes'])->toBe(base64_encode('pdf-bytes'));
     expect($stored->attachments)->toHaveCount(2);
     expect($stored->attachments->pluck('provider_attachment_id')->all())->toBe(['att-1', 'att-2']);
     expect($stored->attachments->firstWhere('provider_attachment_id', 'att-1')?->content_bytes)->toBe(base64_encode('pdf-bytes'));
     expect($stored->attachments->firstWhere('provider_attachment_id', 'att-2')?->content_bytes)->toBe(base64_encode('png-bytes'));
 });
 
-it('skips attachment hydration when disabled and clears stored attachments when a message no longer has them', function (): void {
+it('returns an unloaded attachment relation without losing persisted bytes when requested', function (): void {
+    $mailbox = createTestMailbox('Unloaded attachments', 'unloaded@example.com', 'Unloaded Mailbox');
+    $message = testMailboxMessageDto('unloaded', null, 'inbox');
+    $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
+        'unloaded' => new TestMessageResource(
+            $message,
+            collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 4, false, null)]),
+            ['file' => 'data'],
+        ),
+    ]);
+
+    $stored = (new MailboxMessagePersister)->upsert($resource, $mailbox->id, $message, loadAttachments: false);
+
+    expect($stored->relationLoaded('attachments'))->toBeFalse()
+        ->and($stored->toArray())->not->toHaveKey('attachments')
+        ->and($resource->messageCalls)->toBe(1);
+    $stored->loadMissing('attachments');
+    expect($stored->attachments->sole()->content_bytes)->toBe(base64_encode('data'));
+});
+
+it('preserves or prunes stored attachments independently of result loading', function (bool $loadAttachments): void {
     $mailbox = createTestMailbox(
         connectionName: 'Persister Cleanup Connection',
         emailAddress: 'cleanup@example.com',
@@ -112,9 +134,12 @@ it('skips attachment hydration when disabled and clears stored attachments when 
         $mailbox->id,
         $messageWithAttachments,
         persistAttachments: false,
+        loadAttachments: $loadAttachments,
     );
 
     expect($disabledResource->messageCalls)->toBe(0);
+    expect($unchanged->relationLoaded('attachments'))->toBe($loadAttachments);
+    $unchanged->loadMissing('attachments');
     expect($unchanged->attachments)->toHaveCount(1);
     expect($unchanged->attachments->first()?->provider_attachment_id)->toBe('att-1');
 
@@ -129,11 +154,14 @@ it('skips attachment hydration when disabled and clears stored attachments when 
         new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$messageWithoutAttachments])), []),
         $mailbox->id,
         $messageWithoutAttachments,
+        loadAttachments: $loadAttachments,
     );
 
     expect($cleared->parent_folder_id)->toBe('archive');
+    expect($cleared->relationLoaded('attachments'))->toBe($loadAttachments);
+    $cleared->loadMissing('attachments');
     expect($cleared->attachments)->toHaveCount(0);
-});
+})->with([true, false]);
 
 it('does not retain raw attachment bytes while updating an existing attachment', function (): void {
     $attachmentSize = 12_931_662;

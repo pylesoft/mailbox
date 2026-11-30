@@ -100,6 +100,32 @@ it('syncs and upserts mailbox messages and attachments using canonical keys', fu
     expect($mailbox->fresh()?->last_synced_at)->not->toBeNull();
 });
 
+it('loads persisted attachments only when requested by the caller', function (string $method, array $options, bool $loadAttachments): void {
+    $mailbox = createTestMailbox('Result loading', 'loading@example.com', 'Loading Mailbox');
+    $message = testMailboxMessageDto('loading', null, 'inbox');
+    $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
+        'loading' => new TestMessageResource(
+            $message,
+            collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 4, false, null)]),
+            ['file' => 'data'],
+        ),
+    ]);
+    expectMailboxFacadeForMailbox($mailbox, $resource);
+
+    $result = (new MessageSyncService)->{$method}($mailbox, $options);
+    $stored = ($result instanceof Collection ? $result : $result->messages)->sole();
+
+    expect($stored->relationLoaded('attachments'))->toBe($loadAttachments)
+        ->and(array_key_exists('attachments', $stored->toArray()))->toBe($loadAttachments)
+        ->and($resource->messageCalls)->toBe(1);
+    $stored->loadMissing('attachments');
+    expect($stored->attachments->sole()->content_bytes)->toBe(base64_encode('data'));
+})->with(['syncMailbox', 'syncMailboxResult'])->with([
+    'default loading' => [[], true],
+    'explicit loading' => [['load_attachments' => true], true],
+    'unloaded result' => [['load_attachments' => false], false],
+]);
+
 it('does not resolve message resources for messages without attachments', function (): void {
     $mailbox = createTestMailbox(
         connectionName: 'No Attachment Connection',
