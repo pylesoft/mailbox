@@ -297,7 +297,7 @@ final class MsGraphHtmlIntent
                 }
                 if ($provider && $implicitTables && $parent === 'table' && $tag === 'tr') {
                     $table = array_key_last($stack);
-                    if ($table === null || $stack[$table]['bodies'] !== 0) {
+                    if ($stack[$table]['bodies'] !== 0) {
                         return null;
                     }
                     $stack[$table]['directRows'] = true;

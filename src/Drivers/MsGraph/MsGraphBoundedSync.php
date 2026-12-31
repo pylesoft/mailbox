@@ -122,9 +122,6 @@ final readonly class MsGraphBoundedSync
 
                 continue;
             }
-            if ($active === null) {
-                throw new InvalidSyncStateException('Graph progress has no unfinished folder to read.');
-            }
             $folder = $state['folders'][$active];
             $base = $this->folderEndpoint($folder['folderId']);
             $endpoint = $folder['nextLink'] ?? $base;
