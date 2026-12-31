@@ -57,7 +57,7 @@ class RateLimiter
             usleep($pollIntervalMicros);
         }
 
-        if (! $lock instanceof Lock || ! is_int($slot)) {
+        if (! $lock instanceof Lock) {
             $this->logInfo('Mailbox concurrency slots exhausted', [
                 'driver' => $normalizedDriver,
                 'mailbox' => $normalizedMailbox,

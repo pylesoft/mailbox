@@ -73,6 +73,7 @@ final class MailboxMessagePersister
         $resource ??= $mailboxResource->message($message->id);
         $attachments = $prefetchedAttachments ?? $resource->attachments();
         $persistedAttachmentIds = [];
+        $storedSizes = $mailboxMessage->attachments()->whereNotNull('content_bytes')->pluck('size', 'provider_attachment_id');
 
         foreach ($attachments as $attachment) {
             if ($attachment->id === '') {
@@ -80,6 +81,12 @@ final class MailboxMessagePersister
             }
 
             $persistedAttachmentIds[] = $attachment->id;
+
+            // Graph and Gmail cannot edit an attachment, so the same ID and size means the same file.
+            if ($storedSizes->get($attachment->id) === $attachment->size) {
+                continue;
+            }
+
             $contentBytes = base64_encode((string) $resource->attachment($attachment->id)->stream());
             $write = fn () => $mailboxMessage->attachments()->updateOrCreate(
                 [
@@ -96,6 +103,7 @@ final class MailboxMessagePersister
                 ],
             );
             $guardedWrite === null ? $write() : $guardedWrite($write);
+            unset($write, $contentBytes);
         }
 
         if ($persistedAttachmentIds === []) {

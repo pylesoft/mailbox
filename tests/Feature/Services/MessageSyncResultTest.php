@@ -369,6 +369,7 @@ it('preserves stored attachment bytes when authority changes during a replacemen
     $service = new MessageSyncService;
     $original = $service->syncMailbox($mailbox)->sole();
     $syncedAt = $mailbox->fresh()->last_synced_at;
+    $original->attachments()->update(['size' => 1]);
 
     expect(function () use ($service, $mailbox, &$allowed): void {
         $service->syncMailboxResult($mailbox, [], function (Closure $write) use (&$allowed): mixed {

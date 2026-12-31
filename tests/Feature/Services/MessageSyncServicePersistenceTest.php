@@ -33,11 +33,11 @@ it('syncs and upserts mailbox messages and attachments using canonical keys', fu
         parentFolderId: 'archive-folder',
     );
 
-    $attachment = new AttachmentDto(
+    $attachment = fn (int $size) => new AttachmentDto(
         id: 'attachment-1',
         name: 'invoice.pdf',
         contentType: 'application/pdf',
-        size: 1024,
+        size: $size,
         isInline: false,
         contentId: null,
     );
@@ -47,7 +47,7 @@ it('syncs and upserts mailbox messages and attachments using canonical keys', fu
         messages: [
             'provider-message-1' => new TestMessageResource(
                 dto: $firstMessage,
-                attachments: collect([$attachment]),
+                attachments: collect([$attachment(1024)]),
                 streams: ['attachment-1' => 'first-binary-content'],
             ),
         ],
@@ -58,7 +58,7 @@ it('syncs and upserts mailbox messages and attachments using canonical keys', fu
         messages: [
             'provider-message-2' => new TestMessageResource(
                 dto: $secondMessage,
-                attachments: collect([$attachment]),
+                attachments: collect([$attachment(2048)]),
                 streams: ['attachment-1' => 'second-binary-content'],
             ),
         ],
