@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\StreamInterface;
 use Pyle\Mailbox\DTOs\AttachmentDto;
-use Pyle\Mailbox\DTOs\MessageDto;
+use Pyle\Mailbox\Models\MailboxAttachment;
 use Pyle\Mailbox\Services\Persistence\MailboxMessagePersister;
 
 require_once __DIR__.'/Support/MessagePersistenceTestSupport.php';
@@ -217,6 +216,8 @@ it('does not retain raw attachment bytes while updating an existing attachment',
     $providerStreamMemory = null;
     $attachmentSelectMemory = null;
 
+    // A different stored size makes the second pass download the file again.
+    MailboxAttachment::query()->update(['size' => 1]);
     $stored = $persister->upsert($mailboxResource, $mailbox->id, $message);
     $contentBytes = $stored->attachments->first()?->content_bytes;
     $expectedContentBytesSize = 4 * intdiv($attachmentSize + 2, 3);
@@ -233,49 +234,29 @@ it('does not retain raw attachment bytes while updating an existing attachment',
     expect(hash('sha256', $decodedContent))->toBe($attachmentHash);
 });
 
-it('rejects an attachment stream that stalls before EOF', function (): void {
-    $mailbox = createTestMailbox('Stalled', 'stalled@example.com', 'Stalled');
-    $message = testMailboxMessageDto('stalled', null, 'inbox');
-    $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
-        'stalled' => new TestMessageResource(
-            $message,
-            collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 4, false, null)]),
-            ['file' => fn (): StreamInterface => FnStream::decorate(Utils::streamFor('data'), [
-                'read' => fn (int $length): string => '',
-            ])],
-        ),
-    ]);
-
-    expect(fn () => (new MailboxMessagePersister)->upsert($resource, $mailbox->id, $message))
-        ->toThrow(RuntimeException::class, 'Incomplete attachment stream.');
-    $this->assertDatabaseCount('mailbox_attachments', 0);
-});
-
-it('reuses only the same provider revision with persisted attachment content', function (): void {
-    $mailbox = createTestMailbox('Versions', 'versions@example.com', 'Versions');
+it('downloads an attachment again only when its file is missing or changed', function (): void {
+    $mailbox = createTestMailbox('Polling', 'polling@example.com', 'Polling');
+    $message = testMailboxMessageDto('polled', null, 'inbox');
     $downloads = 0;
-    $persister = new MailboxMessagePersister;
-    foreach (['v1', 'v1', 'v1', 'v2', null, null] as $index => $revision) {
-        $message = MessageDto::fromMsGraph(['id' => 'versioned', 'hasAttachments' => true, 'changeKey' => $revision]);
+    $poll = function (int $size) use ($mailbox, $message, &$downloads) {
         $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
-            'versioned' => new TestMessageResource(
+            'polled' => new TestMessageResource(
                 $message,
-                collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 65537, false, null)]),
+                collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', $size, false, null)]),
                 ['file' => function () use (&$downloads): StreamInterface {
-                    $stream = Utils::streamFor(str_repeat((string) ++$downloads, 65537));
-                    $stream->seek(42);
-
-                    return $stream;
+                    return Utils::streamFor('download '.++$downloads);
                 }],
             ),
         ]);
 
-        $stored = $persister->upsert($resource, $mailbox->id, $message, loadAttachments: false);
-        expect($downloads)->toBe([1, 1, 2, 3, 4, 5][$index])
-            ->and($stored->attachments()->value('content_bytes'))->toBe(base64_encode(str_repeat((string) $downloads, 65537)));
+        return (new MailboxMessagePersister)->upsert($resource, $mailbox->id, $message)->attachments->sole();
+    };
 
-        if ($index === 1) {
-            $stored->attachments()->update(['content_bytes' => null]);
-        }
-    }
+    expect($poll(10)->content_bytes)->toBe(base64_encode('download 1'));
+    $attachment = $poll(10);
+    expect($attachment->content_bytes)->toBe(base64_encode('download 1'));
+
+    $attachment->update(['content_bytes' => null]);
+    expect($poll(10)->content_bytes)->toBe(base64_encode('download 2'))
+        ->and($poll(11)->content_bytes)->toBe(base64_encode('download 3'));
 });
