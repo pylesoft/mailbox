@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property bool $is_inline
  * @property string|null $content_id
  * @property string|null $content_bytes
+ * @property string|null $source_version
  */
 class MailboxAttachment extends Model
 {

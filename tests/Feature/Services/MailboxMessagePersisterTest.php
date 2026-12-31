@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\StreamInterface;
 use Pyle\Mailbox\DTOs\AttachmentDto;
@@ -230,6 +231,24 @@ it('does not retain raw attachment bytes while updating an existing attachment',
     $decodedContent = base64_decode($contentBytes, true);
     expect(strlen($decodedContent))->toBe($attachmentSize);
     expect(hash('sha256', $decodedContent))->toBe($attachmentHash);
+});
+
+it('rejects an attachment stream that stalls before EOF', function (): void {
+    $mailbox = createTestMailbox('Stalled', 'stalled@example.com', 'Stalled');
+    $message = testMailboxMessageDto('stalled', null, 'inbox');
+    $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
+        'stalled' => new TestMessageResource(
+            $message,
+            collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 4, false, null)]),
+            ['file' => fn (): StreamInterface => FnStream::decorate(Utils::streamFor('data'), [
+                'read' => fn (int $length): string => '',
+            ])],
+        ),
+    ]);
+
+    expect(fn () => (new MailboxMessagePersister)->upsert($resource, $mailbox->id, $message))
+        ->toThrow(RuntimeException::class, 'Incomplete attachment stream.');
+    $this->assertDatabaseCount('mailbox_attachments', 0);
 });
 
 it('reuses only the same provider revision with persisted attachment content', function (): void {

@@ -142,12 +142,15 @@ final class MailboxMessagePersister
             if ($filter === false) {
                 throw new \RuntimeException('Could not initialize attachment encoding.');
             }
-            while (! $input->eof()) {
-                $chunk = $input->read(65536);
-                $length += strlen($chunk);
-                if (($chunk === '' && ! $input->eof()) || fwrite($output, $chunk) !== strlen($chunk)) {
+            while (($chunk = $input->read(65536)) !== '') {
+                $chunkLength = strlen($chunk);
+                if (fwrite($output, $chunk) !== $chunkLength) {
                     throw new \RuntimeException('Incomplete attachment stream.');
                 }
+                $length += $chunkLength;
+            }
+            if (! $input->eof()) {
+                throw new \RuntimeException('Incomplete attachment stream.');
             }
             if (! stream_filter_remove($filter) || ! rewind($output)) {
                 throw new \RuntimeException('Could not finalize attachment encoding.');

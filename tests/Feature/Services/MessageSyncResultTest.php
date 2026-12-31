@@ -8,6 +8,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Support\Facades\DB;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\StreamInterface;
 use Pyle\Mailbox\Contracts\MailboxResource;
 use Pyle\Mailbox\DTOs\AttachmentDto;
@@ -109,6 +110,34 @@ it('recovers an old explicit message while retaining current folder and explicit
     'attachment filter' => [['filters' => ['has_attachments' => true]], false],
     'importance filter' => [['filters' => ['importance' => 'high']], false],
 ]);
+
+it('downloads Graph attachment bytes only when the message revision changes across polls', function (): void {
+    config(['mailbox.default_select' => [...config('mailbox.default_select'), 'changeKey']]);
+    $mailbox = createTestMailbox('Graph polling', 'reader@example.com', 'Reader');
+    $messages = fn (string $revision): Closure => function (RequestInterface $request) use ($revision): Response {
+        parse_str($request->getUri()->getQuery(), $query);
+        expect(explode(',', $query['$select']))->toContain('changeKey');
+
+        return new Response(200, [], json_encode(['value' => [
+            ['id' => 'invoice', 'hasAttachments' => true, 'changeKey' => $revision],
+        ]], JSON_THROW_ON_ERROR));
+    };
+    $file = ['id' => 'file', 'name' => 'invoice.pdf', 'contentType' => 'application/pdf', 'size' => 4];
+    $metadata = ['value' => [$file]];
+    expectMailboxFacadeForMailbox(
+        $mailbox,
+        syncResultResource('ms-graph', [$messages('v1'), $metadata, $file, new Response(200, [], 'data')]),
+        syncResultResource('ms-graph', [$messages('v1'), $metadata]),
+        syncResultResource('ms-graph', [$messages('v2'), $metadata, $file, new Response(200, [], 'edit')]),
+    );
+
+    $service = new MessageSyncService;
+    foreach (['data', 'data', 'edit'] as $expected) {
+        $message = $service->syncMailboxResult($mailbox, ['load_attachments' => false])->messages->sole();
+        expect($message->relationLoaded('attachments'))->toBeFalse()
+            ->and($message->attachments()->sole()->content_bytes)->toBe(base64_encode($expected));
+    }
+});
 
 it('recovers attachment bytes without loading the returned relation when requested', function (array $options, bool $loadAttachments): void {
     $mailbox = createTestMailbox('Recovery loading', 'reader@example.com', 'Reader');
@@ -383,10 +412,10 @@ it('preserves stored attachment bytes when authority changes during a replacemen
         ->and($mailbox->fresh()->last_synced_at->equalTo($syncedAt))->toBeTrue();
 });
 
-/** @param list<array<string, mixed>|Response|Throwable> $responses */
+/** @param list<array<string, mixed>|Response|Throwable|Closure> $responses */
 function syncResultResource(string $driver, array $responses): MailboxResource
 {
-    $handler = new MockHandler(array_map(static fn (array|Response|Throwable $response): Response|Throwable => is_array($response)
+    $handler = new MockHandler(array_map(static fn (array|Response|Throwable|Closure $response): Response|Throwable|Closure => is_array($response)
         ? new Response(200, [], json_encode($response, JSON_THROW_ON_ERROR)) : $response, $responses));
     $tokens = new TestGrantTokenProvider([
         'grant' => ['connection' => 'connection', 'generation' => '1', 'mailboxes' => ['reader@example.com'], 'token' => 'selected-token'],
