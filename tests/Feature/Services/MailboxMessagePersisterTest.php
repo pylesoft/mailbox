@@ -5,6 +5,7 @@ declare(strict_types=1);
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\StreamInterface;
 use Pyle\Mailbox\DTOs\AttachmentDto;
+use Pyle\Mailbox\DTOs\MessageDto;
 use Pyle\Mailbox\Services\Persistence\MailboxMessagePersister;
 
 require_once __DIR__.'/Support/MessagePersistenceTestSupport.php';
@@ -229,4 +230,33 @@ it('does not retain raw attachment bytes while updating an existing attachment',
     $decodedContent = base64_decode($contentBytes, true);
     expect(strlen($decodedContent))->toBe($attachmentSize);
     expect(hash('sha256', $decodedContent))->toBe($attachmentHash);
+});
+
+it('reuses only the same provider revision with persisted attachment content', function (): void {
+    $mailbox = createTestMailbox('Versions', 'versions@example.com', 'Versions');
+    $downloads = 0;
+    $persister = new MailboxMessagePersister;
+    foreach (['v1', 'v1', 'v1', 'v2', null, null] as $index => $revision) {
+        $message = MessageDto::fromMsGraph(['id' => 'versioned', 'hasAttachments' => true, 'changeKey' => $revision]);
+        $resource = new TrackingMailboxResource(new TestMessageQueryBuilder(collect([$message])), [
+            'versioned' => new TestMessageResource(
+                $message,
+                collect([new AttachmentDto('file', 'invoice.pdf', 'application/pdf', 65537, false, null)]),
+                ['file' => function () use (&$downloads): StreamInterface {
+                    $stream = Utils::streamFor(str_repeat((string) ++$downloads, 65537));
+                    $stream->seek(42);
+
+                    return $stream;
+                }],
+            ),
+        ]);
+
+        $stored = $persister->upsert($resource, $mailbox->id, $message, loadAttachments: false);
+        expect($downloads)->toBe([1, 1, 2, 3, 4, 5][$index])
+            ->and($stored->attachments()->value('content_bytes'))->toBe(base64_encode(str_repeat((string) $downloads, 65537)));
+
+        if ($index === 1) {
+            $stored->attachments()->update(['content_bytes' => null]);
+        }
+    }
 });

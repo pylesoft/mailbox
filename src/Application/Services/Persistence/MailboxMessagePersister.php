@@ -73,6 +73,14 @@ final class MailboxMessagePersister
         $resource ??= $mailboxResource->message($message->id);
         $attachments = $prefetchedAttachments ?? $resource->attachments();
         $persistedAttachmentIds = [];
+        $revision = $message->raw['changeKey'] ?? $message->raw['@odata.etag'] ?? null;
+        $version = is_string($revision) && trim($revision) !== '' && $message->id !== ''
+            ? hash('sha256', $message->id."\0".$revision)
+            : null;
+        $reusable = $version === null ? [] : $mailboxMessage->attachments()
+            ->where('source_version', $version)
+            ->whereNotNull('content_bytes')
+            ->pluck('provider_attachment_id')->all();
 
         foreach ($attachments as $attachment) {
             if ($attachment->id === '') {
@@ -80,7 +88,11 @@ final class MailboxMessagePersister
             }
 
             $persistedAttachmentIds[] = $attachment->id;
-            $contentBytes = base64_encode((string) $resource->attachment($attachment->id)->stream());
+            if (in_array($attachment->id, $reusable, true)) {
+                continue;
+            }
+
+            $contentBytes = $this->encodeAttachment($resource, $attachment->id);
             $write = fn () => $mailboxMessage->attachments()->updateOrCreate(
                 [
                     'mailbox_message_id' => $mailboxMessage->id,
@@ -93,9 +105,11 @@ final class MailboxMessagePersister
                     'is_inline' => $attachment->isInline,
                     'content_id' => $attachment->contentId,
                     'content_bytes' => $contentBytes,
+                    'source_version' => $version,
                 ],
             );
             $guardedWrite === null ? $write() : $guardedWrite($write);
+            unset($write, $contentBytes);
         }
 
         if ($persistedAttachmentIds === []) {
@@ -109,6 +123,44 @@ final class MailboxMessagePersister
         }
 
         return $mailboxMessage->fresh($loadAttachments ? ['attachments'] : []) ?? $mailboxMessage;
+    }
+
+    private function encodeAttachment(MessageResource $resource, string $id): string
+    {
+        $input = $resource->attachment($id)->stream();
+        if ($input->isSeekable()) {
+            $input->rewind();
+        }
+        $length = 0;
+        $output = tmpfile();
+        if ($output === false) {
+            throw new \RuntimeException('Could not open temporary attachment storage.');
+        }
+
+        try {
+            $filter = stream_filter_append($output, 'convert.base64-encode', STREAM_FILTER_WRITE);
+            if ($filter === false) {
+                throw new \RuntimeException('Could not initialize attachment encoding.');
+            }
+            while (! $input->eof()) {
+                $chunk = $input->read(65536);
+                $length += strlen($chunk);
+                if (($chunk === '' && ! $input->eof()) || fwrite($output, $chunk) !== strlen($chunk)) {
+                    throw new \RuntimeException('Incomplete attachment stream.');
+                }
+            }
+            if (! stream_filter_remove($filter) || ! rewind($output)) {
+                throw new \RuntimeException('Could not finalize attachment encoding.');
+            }
+            $encoded = stream_get_contents($output);
+            if ($encoded === false || strlen($encoded) !== 4 * intdiv($length + 2, 3)) {
+                throw new \RuntimeException('Could not read encoded attachment.');
+            }
+
+            return $encoded;
+        } finally {
+            fclose($output);
+        }
     }
 
     private function canonicalMessageKey(MessageDto $message): string

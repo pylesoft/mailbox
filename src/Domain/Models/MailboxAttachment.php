@@ -31,6 +31,7 @@ class MailboxAttachment extends Model
         'is_inline',
         'content_id',
         'content_bytes',
+        'source_version',
     ];
 
     protected $casts = [
