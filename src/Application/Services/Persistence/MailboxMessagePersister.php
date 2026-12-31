@@ -73,7 +73,7 @@ final class MailboxMessagePersister
         $resource ??= $mailboxResource->message($message->id);
         $attachments = $prefetchedAttachments ?? $resource->attachments();
         $persistedAttachmentIds = [];
-        $revision = $message->raw['changeKey'] ?? $message->raw['@odata.etag'] ?? null;
+        $revision = $message->raw['changeKey'] ?? $message->raw['@odata.etag'] ?? $message->raw['historyId'] ?? null;
         $version = is_string($revision) && trim($revision) !== '' && $message->id !== ''
             ? hash('sha256', $message->id."\0".$revision)
             : null;

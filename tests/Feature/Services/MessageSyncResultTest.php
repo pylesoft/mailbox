@@ -112,7 +112,6 @@ it('recovers an old explicit message while retaining current folder and explicit
 ]);
 
 it('downloads Graph attachment bytes only when the message revision changes across polls', function (): void {
-    config(['mailbox.default_select' => [...config('mailbox.default_select'), 'changeKey']]);
     $mailbox = createTestMailbox('Graph polling', 'reader@example.com', 'Reader');
     $messages = fn (string $revision): Closure => function (RequestInterface $request) use ($revision): Response {
         parse_str($request->getUri()->getQuery(), $query);
@@ -136,6 +135,33 @@ it('downloads Graph attachment bytes only when the message revision changes acro
         $message = $service->syncMailboxResult($mailbox, ['load_attachments' => false])->messages->sole();
         expect($message->relationLoaded('attachments'))->toBeFalse()
             ->and($message->attachments()->sole()->content_bytes)->toBe(base64_encode($expected));
+    }
+});
+
+it('downloads Gmail attachment bytes only when historyId changes across polls', function (): void {
+    $mailbox = createTestMailbox('Gmail polling', 'reader@example.com', 'Reader', 'gmail');
+    $poll = static function (string $revision, ?string $bytes): MailboxResource {
+        $message = [
+            'id' => 'invoice', 'historyId' => $revision, 'internalDate' => (string) (now()->getTimestamp() * 1000),
+            'labelIds' => ['INBOX'], 'payload' => ['headers' => [], 'parts' => [[
+                'partId' => '1', 'filename' => 'invoice.pdf', 'mimeType' => 'application/pdf',
+                'body' => ['attachmentId' => 'file', 'size' => 4],
+            ]]],
+        ];
+        $responses = [['messages' => [['id' => 'invoice']]], $message, $message];
+        if ($bytes !== null) {
+            $responses[] = $message;
+            $responses[] = ['data' => rtrim(base64_encode($bytes), '=')];
+        }
+
+        return syncResultResource('gmail', $responses);
+    };
+    expectMailboxFacadeForMailbox($mailbox, $poll('101', 'data'), $poll('101', null), $poll('102', 'edit'));
+
+    $service = new MessageSyncService;
+    foreach (['data', 'data', 'edit'] as $expected) {
+        $message = $service->syncMailboxResult($mailbox, ['load_attachments' => false])->messages->sole();
+        expect($message->attachments()->sole()->content_bytes)->toBe(base64_encode($expected));
     }
 });
 

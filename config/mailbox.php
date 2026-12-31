@@ -104,7 +104,7 @@ return [
 
     'default_page_size' => 50,
     'default_select' => [
-        'id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients',
+        'id', 'changeKey', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients',
         'receivedDateTime', 'sentDateTime', 'isRead', 'isDraft',
         'hasAttachments', 'importance', 'bodyPreview',
         'conversationId', 'internetMessageId', 'parentFolderId',
